@@ -29,12 +29,14 @@
         <dependency>
             <groupId>com.github.SkyBlock-Nerds</groupId>
             <artifactId>Marmalade</artifactId>
-            <version>master-SNAPSHOT</version>
+            <!-- A fixed build, so a deploy only gets a new version when this is changed -->
+            <version>8827f5882c</version>
         </dependency>
         <dependency>
             <groupId>com.github.SkyBlock-Nerds.NerdBot</groupId>
             <artifactId>nerdbot-discord-framework</artifactId>
-            <version>master-SNAPSHOT</version>
+            <!-- A fixed build, so a deploy only gets a new version when this is changed -->
+            <version>9831da8aac</version>
         </dependency>
         <dependency>
             <groupId>io.prometheus</groupId>
