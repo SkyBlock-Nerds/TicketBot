@@ -6,6 +6,7 @@ import net.dv8tion.jda.api.entities.Activity;
 import net.hypixel.nerdbot.discord.AbstractDiscordBot;
 import net.hypixel.nerdbot.discord.api.feature.BotFeature;
 import net.hypixel.nerdbot.discord.config.DiscordBotConfig;
+import net.hypixel.nerdbot.discord.util.Secrets;
 import net.hypixel.nerdbot.marmalade.exception.RepositoryException;
 import net.hypixel.nerdbot.marmalade.storage.database.Database;
 import org.slf4j.Logger;
@@ -68,7 +69,7 @@ public class TicketBot extends AbstractDiscordBot {
 
     @Override
     protected @NotNull Database createDatabase() {
-        String mongoUri = System.getProperty("db.mongodb.uri", "mongodb://localhost:27017/");
+        String mongoUri = Secrets.find("db.mongodb.uri").orElse("mongodb://localhost:27017/");
         String databaseName = "skyblock_nerds";
         Database database = new Database(mongoUri, databaseName);
 
