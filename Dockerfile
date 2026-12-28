@@ -20,10 +20,12 @@ WORKDIR /app
 
 # Pass the branch name from the build stage to the runtime stage
 ARG BRANCH_NAME=unknown
+ARG COMMIT_SHA=unknown
 ENV BRANCH_NAME=${BRANCH_NAME}
+ENV COMMIT_SHA=${COMMIT_SHA}
 
 # Copy the built JAR file from the builder stage
 COPY --from=builder /app/target/TicketBot.jar /app/TicketBot.jar
 
 # Run the application
-ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS} -DBRANCH_NAME=${BRANCH_NAME} -jar TicketBot.jar"]
+ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS} -DBRANCH_NAME=${BRANCH_NAME} -DCOMMIT_SHA=${COMMIT_SHA} -jar TicketBot.jar"]
