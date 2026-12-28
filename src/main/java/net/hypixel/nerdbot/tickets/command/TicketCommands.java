@@ -12,7 +12,8 @@ import net.dv8tion.jda.api.entities.emoji.Emoji;
 import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
 import net.dv8tion.jda.api.interactions.commands.Command;
-import net.dv8tion.jda.api.interactions.components.buttons.Button;
+import net.dv8tion.jda.api.components.actionrow.ActionRow;
+import net.dv8tion.jda.api.components.buttons.Button;
 import net.dv8tion.jda.api.utils.FileUpload;
 import net.hypixel.nerdbot.tickets.service.TicketService;
 import net.hypixel.nerdbot.marmalade.csv.CSVData;
@@ -25,6 +26,7 @@ import net.hypixel.nerdbot.tickets.model.ChannelIndexStats;
 import net.hypixel.nerdbot.tickets.model.Ticket;
 import net.hypixel.nerdbot.tickets.model.TicketStatus;
 import net.hypixel.nerdbot.discord.util.DiscordBotEnvironment;
+import net.hypixel.nerdbot.tickets.validation.TicketFormValidation;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -58,6 +60,9 @@ public class TicketCommands {
         @SlashOption(description = "Title for the embed", required = false) String title,
         @SlashOption(description = "Description for the embed", required = false) String description) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!(event.getChannel() instanceof TextChannel channel)) {
@@ -80,7 +85,7 @@ public class TicketCommands {
             .withEmoji(Emoji.fromUnicode("\uD83C\uDFAB")); // 🎫
 
         channel.sendMessageEmbeds(embed.build())
-            .setActionRow(createButton)
+            .setComponents(ActionRow.of(createButton))
             .queue(
                 success -> event.getHook().editOriginal("Ticket panel posted successfully.").queue(),
                 error -> {
@@ -102,6 +107,9 @@ public class TicketCommands {
         SlashCommandInteractionEvent event,
         @SlashOption(description = "Reason for closing", required = false) String reason) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!(event.getChannel() instanceof TextChannel thread)) {
@@ -145,6 +153,9 @@ public class TicketCommands {
         SlashCommandInteractionEvent event,
         @SlashOption(description = "Reason for reopening", required = false) String reason) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!(event.getChannel() instanceof TextChannel thread)) {
@@ -188,6 +199,9 @@ public class TicketCommands {
         requiredPermissions = {"BAN_MEMBERS"}
     )
     public void claimTicket(SlashCommandInteractionEvent event) {
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!(event.getChannel() instanceof TextChannel thread)) {
@@ -235,6 +249,9 @@ public class TicketCommands {
         SlashCommandInteractionEvent event,
         @SlashOption(description = "Staff member to transfer the ticket to") Member newOwner) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!(event.getChannel() instanceof TextChannel thread)) {
@@ -284,6 +301,9 @@ public class TicketCommands {
         SlashCommandInteractionEvent event,
         @SlashOption(description = "New status for the ticket", autocompleteId = "ticket-statuses") String status) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!(event.getChannel() instanceof TextChannel thread)) {
@@ -343,6 +363,9 @@ public class TicketCommands {
         SlashCommandInteractionEvent event,
         @SlashOption(description = "User to search for") Member member) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!BotEnvironment.getBot().getDatabase().isConnected()) {
@@ -388,6 +411,9 @@ public class TicketCommands {
         @SlashOption(description = "Category (e.g., general, bug_report, appeal)", autocompleteId = "ticket-categories") String category,
         @SlashOption(description = "Description of the issue") String description) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!BotEnvironment.getBot().getDatabase().isConnected()) {
@@ -404,6 +430,10 @@ public class TicketCommands {
                 .map(TicketConfig.TicketCategory::getId)
                 .toList();
             event.getHook().editOriginal("Invalid category: " + category + ". Valid options: " + String.join(", ", validCategories)).queue();
+            return;
+        }
+        if (TicketFormValidation.problemForCategory(config, category).isPresent()) {
+            event.getHook().editOriginal("The form for this ticket category is currently unavailable. Please contact staff.").queue();
             return;
         }
 
@@ -430,6 +460,9 @@ public class TicketCommands {
         requiredPermissions = {"BAN_MEMBERS"}
     )
     public void ticketInfo(SlashCommandInteractionEvent event) {
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!(event.getChannel() instanceof TextChannel thread)) {
@@ -486,6 +519,9 @@ public class TicketCommands {
         @SlashOption(description = "From date (YYYY-MM-DD)", required = false) String fromDate,
         @SlashOption(description = "To date (YYYY-MM-DD)", required = false) String toDate) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!BotEnvironment.getBot().getDatabase().isConnected()) {
@@ -578,6 +614,9 @@ public class TicketCommands {
         @SlashOption(description = "From date (YYYY-MM-DD)", required = false) String fromDate,
         @SlashOption(description = "To date (YYYY-MM-DD)", required = false) String toDate) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!BotEnvironment.getBot().getDatabase().isConnected()) {
@@ -672,6 +711,9 @@ public class TicketCommands {
         SlashCommandInteractionEvent event,
         @SlashOption(description = "Type 'CONFIRM' to proceed", required = true) String confirm) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!confirm.equals("CONFIRM")) {
@@ -705,6 +747,9 @@ public class TicketCommands {
         SlashCommandInteractionEvent event,
         @SlashOption(description = "Time period: day, week, month, all (default: month)", required = false) String period) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         if (!BotEnvironment.getBot().getDatabase().isConnected()) {
@@ -900,6 +945,9 @@ public class TicketCommands {
         @SlashOption(description = "User to blacklist") Member member,
         @SlashOption(description = "Reason for blacklisting", required = false) String reason) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         TicketConfig config = TicketBot.config().getTicketConfig();
@@ -933,6 +981,9 @@ public class TicketCommands {
         SlashCommandInteractionEvent event,
         @SlashOption(description = "User to remove from blacklist") Member member) {
 
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         TicketConfig config = TicketBot.config().getTicketConfig();
@@ -959,6 +1010,9 @@ public class TicketCommands {
         requiredPermissions = {"BAN_MEMBERS"}
     )
     public void blacklistList(SlashCommandInteractionEvent event) {
+        if (rejectDetachedChannel(event)) {
+            return;
+        }
         event.deferReply(true).complete();
 
         TicketConfig config = TicketBot.config().getTicketConfig();
@@ -1019,5 +1073,16 @@ public class TicketCommands {
         log.error("Failed to {}: {}", action, exception.getMessage(), exception);
         String reason = exception.getMessage() != null ? exception.getMessage() : exception.getClass().getSimpleName();
         event.getHook().editOriginal("Failed to " + action + ": " + reason).queue();
+    }
+
+    private boolean rejectDetachedChannel(SlashCommandInteractionEvent event) {
+        if (!event.getChannel().isDetached()) {
+            return false;
+        }
+
+        event.reply("This command cannot be used because its channel is unavailable to the bot.")
+            .setEphemeral(true)
+            .queue();
+        return true;
     }
 }

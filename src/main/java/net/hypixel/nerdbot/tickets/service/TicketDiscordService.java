@@ -10,13 +10,13 @@ import net.dv8tion.jda.api.entities.User;
 import net.dv8tion.jda.api.entities.channel.concrete.Category;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel;
-import net.dv8tion.jda.api.interactions.components.ActionRow;
-import net.dv8tion.jda.api.interactions.components.buttons.Button;
-import net.dv8tion.jda.api.interactions.components.buttons.ButtonStyle;
-import net.dv8tion.jda.api.interactions.components.selections.SelectOption;
-import net.dv8tion.jda.api.interactions.components.selections.StringSelectMenu;
+import net.dv8tion.jda.api.components.actionrow.ActionRow;
+import net.dv8tion.jda.api.components.buttons.Button;
+import net.dv8tion.jda.api.components.selections.SelectOption;
+import net.dv8tion.jda.api.components.selections.StringSelectMenu;
 import net.dv8tion.jda.api.utils.FileUpload;
 import net.dv8tion.jda.api.utils.messages.MessageCreateData;
+import net.dv8tion.jda.internal.utils.PermissionUtil;
 import net.hypixel.nerdbot.discord.role.RoleManager;
 import net.hypixel.nerdbot.marmalade.discord.MessageSplitter;
 import net.hypixel.nerdbot.tickets.util.TicketTranscriptGenerator;
@@ -118,6 +118,13 @@ public class TicketDiscordService {
                 ), null)
                 .complete();
 
+            boolean canGrantPinMessages = canGrantPinMessages(channel);
+            if (canGrantPinMessages) {
+                grantBotPinMessages(channel);
+            } else {
+                log.warn("Created ticket channel {} without PIN_MESSAGES because the bot cannot grant it", channel.getId());
+            }
+
             // Add ticket owner permissions
             Member ownerMember = guild.getMemberById(user.getId());
             if (ownerMember != null) {
@@ -127,7 +134,7 @@ public class TicketDiscordService {
             }
 
             // Add ticket role permissions
-            addTicketRolePermissions(channel);
+            addTicketRolePermissions(channel, canGrantPinMessages);
 
             // Send initial message
             Message initialMessage = channel.sendMessage(MessageCreateData.fromContent(firstMessageContent)).complete();
@@ -595,19 +602,42 @@ public class TicketDiscordService {
         };
     }
 
-    private void addTicketRolePermissions(TextChannel channel) {
+    private void addTicketRolePermissions(TextChannel channel, boolean canGrantPinMessages) {
         String ticketRoleId = config.getTicketRoleId();
         if (ticketRoleId == null || ticketRoleId.isEmpty()) {
             return;
         }
 
-        RoleManager.getRoleById(ticketRoleId).ifPresent(role ->
-            channel.upsertPermissionOverride(role)
-                .grant(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND, Permission.MESSAGE_HISTORY, Permission.MESSAGE_ATTACH_FILES, Permission.MESSAGE_MANAGE)
-                .queue(
-                    success -> log.debug("Added ticket role permissions to channel {}", channel.getName()),
-                    error -> log.debug("Failed to add ticket role permissions to channel {}", channel.getName())
-                )
+        RoleManager.getRoleById(ticketRoleId).ifPresent(role -> {
+            var action = channel.upsertPermissionOverride(role)
+                .grant(Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND, Permission.MESSAGE_HISTORY,
+                    Permission.MESSAGE_ATTACH_FILES, Permission.MESSAGE_MANAGE);
+            if (canGrantPinMessages) {
+                action.grant(Permission.PIN_MESSAGES);
+            }
+            action.queue(
+                success -> log.debug("Added ticket role permissions to channel {}", channel.getName()),
+                error -> log.debug("Failed to add ticket role permissions to channel {}", channel.getName())
+            );
+        });
+    }
+
+    private void grantBotPinMessages(TextChannel channel) {
+        try {
+            channel.upsertPermissionOverride(channel.getGuild().getSelfMember())
+                .grant(Permission.PIN_MESSAGES)
+                .queue(null, error -> log.warn("Created ticket channel {} without PIN_MESSAGES for the bot", channel.getId(), error));
+        } catch (RuntimeException exception) {
+            log.warn("Created ticket channel {} without PIN_MESSAGES for the bot", channel.getId(), exception);
+        }
+    }
+
+    private boolean canGrantPinMessages(TextChannel channel) {
+        Member selfMember = channel.getGuild().getSelfMember();
+        return TicketPermissionGrant.mayGrantPinMessages(
+            selfMember.hasPermission(Permission.ADMINISTRATOR),
+            PermissionUtil.getExplicitPermission(channel, selfMember, false),
+            PermissionUtil.getEffectivePermission(channel, selfMember)
         );
     }
 

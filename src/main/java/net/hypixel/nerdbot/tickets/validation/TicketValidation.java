@@ -28,6 +28,9 @@ public class TicketValidation {
         if (config.getCategoryById(categoryId).isEmpty()) {
             throw new IllegalArgumentException("Invalid category: " + categoryId);
         }
+        if (TicketFormValidation.problemForCategory(config, categoryId).isPresent()) {
+            throw new IllegalArgumentException("The form for this ticket category is currently unavailable. Please contact staff.");
+        }
     }
 
     /**

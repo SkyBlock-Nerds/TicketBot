@@ -284,11 +284,11 @@ public class TicketConfig {
      * @return the template if found
      */
     public Optional<TicketTemplate> getTemplateForCategory(String categoryId) {
-        if (categoryId == null) {
+        if (categoryId == null || templates == null) {
             return Optional.empty();
         }
         return templates.stream()
-            .filter(t -> t.getCategoryId().equalsIgnoreCase(categoryId))
+            .filter(t -> t != null && t.getCategoryId() != null && t.getCategoryId().equalsIgnoreCase(categoryId))
             .findFirst();
     }
 

@@ -15,12 +15,10 @@ import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.component.StringSelectInteractionEvent;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
 import net.dv8tion.jda.api.hooks.SubscribeEvent;
-import net.dv8tion.jda.api.interactions.components.ActionRow;
-import net.dv8tion.jda.api.interactions.components.selections.SelectOption;
-import net.dv8tion.jda.api.interactions.components.selections.StringSelectMenu;
-import net.dv8tion.jda.api.interactions.components.text.TextInput;
-import net.dv8tion.jda.api.interactions.components.text.TextInputStyle;
-import net.dv8tion.jda.api.interactions.modals.Modal;
+import net.dv8tion.jda.api.components.actionrow.ActionRow;
+import net.dv8tion.jda.api.components.selections.SelectOption;
+import net.dv8tion.jda.api.components.selections.StringSelectMenu;
+import net.dv8tion.jda.api.modals.Modal;
 import net.dv8tion.jda.api.interactions.modals.ModalMapping;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.hypixel.nerdbot.marmalade.discord.EmbedFactory;
@@ -30,6 +28,7 @@ import net.hypixel.nerdbot.tickets.config.TicketTemplate;
 import net.hypixel.nerdbot.tickets.config.TicketTemplateField;
 import net.hypixel.nerdbot.tickets.model.Ticket;
 import net.hypixel.nerdbot.tickets.model.TicketFieldValue;
+import net.hypixel.nerdbot.tickets.validation.TicketFormValidation;
 import net.hypixel.nerdbot.discord.util.DiscordBotEnvironment;
 
 import net.hypixel.nerdbot.marmalade.validation.Validator;
@@ -83,6 +82,10 @@ public class TicketListener {
             return;
         }
 
+        if (!event.getMessage().isWebhookMessage() && event.getGuild().getMemberById(author.getIdLong()) == null) {
+            return;
+        }
+
         TextChannel channel = event.getChannel().asTextChannel();
         TicketService ticketService = TicketService.getInstance();
 
@@ -112,11 +115,19 @@ public class TicketListener {
             String categoryId = event.getValues().getFirst();
             TicketConfig config = TicketBot.config().getTicketConfig();
 
+            Optional<String> formProblem = TicketFormValidation.problemForCategory(config, categoryId);
+            if (formProblem.isPresent()) {
+                event.reply("The form for this ticket category is currently unavailable. Please contact staff.")
+                    .setEphemeral(true)
+                    .queue(null, error -> log.error("Failed to report unavailable ticket form", error));
+                return;
+            }
+
             // Always use modal flow for the new ephemeral-based ticket creation
             Optional<TicketTemplate> templateOpt = config.getTemplateForCategory(categoryId);
             Modal modal = templateOpt
-                .map(ticketTemplate -> buildModalFromTemplate(ticketTemplate, user.getId()))
-                .orElseGet(() -> buildDefaultModal(categoryId, user.getId(), config));
+                .map(ticketTemplate -> TicketModalBuilder.buildFromTemplate(ticketTemplate, user.getId()))
+                .orElseGet(() -> TicketModalBuilder.buildDefault(categoryId, user.getId(), config));
 
             event.replyModal(modal).queue(
                 null,
@@ -173,6 +184,13 @@ public class TicketListener {
         // Build description and extract field values from modal
         StringBuilder description = new StringBuilder();
         TicketConfig config = TicketBot.config().getTicketConfig();
+        if (TicketFormValidation.problemForCategory(config, categoryId).isPresent()) {
+            event.getHook().editOriginal("The form for this ticket category is currently unavailable. Please contact staff.").queue(
+                null,
+                error -> log.error("Failed to report unavailable ticket form to user {}", userId, error)
+            );
+            return;
+        }
         Optional<TicketTemplate> templateOpt = config.getTemplateForCategory(categoryId);
 
         // Store field values for structured storage
@@ -310,7 +328,7 @@ public class TicketListener {
 
                 event.reply("**Select a category for your ticket:**")
                     .setEphemeral(true)
-                    .addActionRow(categoryMenu)
+                    .addComponents(ActionRow.of(categoryMenu))
                     .queue(null, error -> log.error("Failed to show category selection", error));
             }
             case "ticket:new" -> {
@@ -329,7 +347,7 @@ public class TicketListener {
 
                 event.reply("**Select a category for your ticket:**")
                     .setEphemeral(true)
-                    .addActionRow(categoryMenu)
+                    .addComponents(ActionRow.of(categoryMenu))
                     .queue(null, error -> log.error("Failed to show category selection", error));
             }
             case "ticket:menu", "ticket:cancel" -> {
@@ -352,50 +370,6 @@ public class TicketListener {
                 }
             }
         }
-    }
-
-    private Modal buildModalFromTemplate(TicketTemplate template, String userId) {
-        String modalId = "ticket-create-" + userId + "-" + template.getCategoryId();
-
-        List<ActionRow> actionRows = template.getFields().stream()
-            .map(field -> {
-                TextInputStyle style = field.getStyle() != null && field.getStyle().equalsIgnoreCase("SHORT")
-                    ? TextInputStyle.SHORT
-                    : TextInputStyle.PARAGRAPH;
-
-                TextInput.Builder inputBuilder = TextInput.create(field.getId(), field.getLabel(), style)
-                    .setRequired(field.isRequired())
-                    .setRequiredRange(field.getMinLength(), field.getMaxLength());
-
-                if (field.getPlaceholder() != null && !field.getPlaceholder().isEmpty()) {
-                    inputBuilder.setPlaceholder(field.getPlaceholder());
-                }
-
-                return ActionRow.of(inputBuilder.build());
-            })
-            .toList();
-
-        return Modal.create(modalId, template.getModalTitle())
-            .addComponents(actionRows)
-            .build();
-    }
-
-    private Modal buildDefaultModal(String categoryId, String userId, TicketConfig config) {
-        String modalId = "ticket-create-" + userId + "-" + categoryId;
-
-        String categoryName = config.getCategoryById(categoryId)
-            .map(TicketConfig.TicketCategory::getDisplayName)
-            .orElse(categoryId);
-
-        TextInput descriptionInput = TextInput.create("description", "Description", TextInputStyle.PARAGRAPH)
-            .setPlaceholder("Please describe your issue or question in detail...")
-            .setRequired(true)
-            .setRequiredRange(10, 4_000)
-            .build();
-
-        return Modal.create(modalId, "New " + categoryName + " Ticket")
-            .addComponents(ActionRow.of(descriptionInput))
-            .build();
     }
 
     private boolean isStaffMember(Member member) {
