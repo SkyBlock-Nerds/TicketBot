@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import net.hypixel.nerdbot.discord.util.DiscordBotEnvironment;
 import net.hypixel.nerdbot.tickets.listener.TicketListener;
+import net.hypixel.nerdbot.tickets.service.BulkJobPace;
 import net.hypixel.nerdbot.tickets.service.TicketService;
 import net.hypixel.nerdbot.tickets.config.TicketBotConfig;
 import net.hypixel.nerdbot.tickets.validation.TicketFormValidation;
@@ -31,6 +32,8 @@ import java.util.List;
 public class TicketBot extends AbstractDiscordBot {
 
     private static final Logger TICKET_LOG = LoggerFactory.getLogger(TicketBot.class);
+
+    private final BulkJobPace bulkJobPace = new BulkJobPace(getDiscordRejections());
 
     @Override
     protected @NotNull Class<? extends DiscordBotConfig> getConfigClass() {
@@ -56,6 +59,11 @@ public class TicketBot extends AbstractDiscordBot {
      */
     public static TicketBotConfig config() {
         return (TicketBotConfig) DiscordBotEnvironment.getBot().getConfig();
+    }
+
+    /** What jobs over many tickets wait on. Features close it as they stop, so shutdown doesn't wait for a job. */
+    public static BulkJobPace bulkJobPace() {
+        return ((TicketBot) DiscordBotEnvironment.getBot()).bulkJobPace;
     }
 
     @Override
@@ -125,6 +133,7 @@ public class TicketBot extends AbstractDiscordBot {
     @Override
     protected void onShutdown() {
         log.info("Ticket bot shutting down...");
+        bulkJobPace.close();
         TicketMetrics.stopMetricsServer();
     }
 
