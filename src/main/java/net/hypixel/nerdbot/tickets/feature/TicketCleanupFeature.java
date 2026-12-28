@@ -1,6 +1,7 @@
 package net.hypixel.nerdbot.tickets.feature;
 
 import lombok.extern.slf4j.Slf4j;
+import net.hypixel.nerdbot.tickets.TicketBot;
 import net.hypixel.nerdbot.tickets.service.TicketService;
 import net.hypixel.nerdbot.discord.api.feature.BotFeature;
 import net.hypixel.nerdbot.discord.api.feature.SchedulableFeature;
@@ -38,6 +39,7 @@ public class TicketCleanupFeature extends BotFeature implements SchedulableFeatu
 
     @Override
     public void onFeatureEnd() {
+        TicketBot.bulkJobPace().close();
         log.info("Ticket cleanup feature stopped");
     }
 }

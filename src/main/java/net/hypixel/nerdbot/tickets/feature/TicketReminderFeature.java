@@ -57,6 +57,7 @@ public class TicketReminderFeature extends BotFeature implements SchedulableFeat
 
     @Override
     public void onFeatureEnd() {
+        TicketBot.bulkJobPace().close();
         log.info("Ticket reminder feature stopped");
     }
 }

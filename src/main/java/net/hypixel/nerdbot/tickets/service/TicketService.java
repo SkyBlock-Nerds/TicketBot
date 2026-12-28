@@ -24,6 +24,8 @@ import net.hypixel.nerdbot.tickets.repository.TicketMessageArchiveRepository;
 import net.hypixel.nerdbot.tickets.repository.TicketRepository;
 import net.hypixel.nerdbot.discord.util.DiscordBotEnvironment;
 
+import org.jetbrains.annotations.Nullable;
+
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,6 +49,7 @@ public class TicketService {
     @Getter
     private final TicketRepository ticketRepository;
     private final TicketMessageArchiveRepository messageArchiveRepository;
+    private final BulkJobPace pace;
     @Getter
     private final TicketDiscordService discordService;
     @Getter
@@ -60,12 +63,14 @@ public class TicketService {
      * @param config                   ticket configuration backing this service
      * @param ticketRepository         repository used for ticket persistence
      * @param messageArchiveRepository repository used for message overflow archiving
+     * @param pace                     what jobs over many tickets wait on before each one
      */
     private TicketService(TicketConfig config, TicketRepository ticketRepository,
-                          TicketMessageArchiveRepository messageArchiveRepository) {
+                          TicketMessageArchiveRepository messageArchiveRepository, BulkJobPace pace) {
         this.config = config;
         this.ticketRepository = ticketRepository;
         this.messageArchiveRepository = messageArchiveRepository;
+        this.pace = pace;
         this.discordService = new TicketDiscordService(config, ticketRepository);
         this.notificationService = new TicketNotificationService(config);
         this.activityLogger = new TicketActivityLogger(config);
@@ -94,7 +99,7 @@ public class TicketService {
                         .getRepositoryManager().getRepository(TicketRepository.class);
                     TicketMessageArchiveRepository archiveRepository = BotEnvironment.getBot().getDatabase()
                         .getRepositoryManager().getRepository(TicketMessageArchiveRepository.class);
-                    instance = new TicketService(config, repository, archiveRepository);
+                    instance = new TicketService(config, repository, archiveRepository, TicketBot.bulkJobPace());
                 }
             }
         }
@@ -608,7 +613,14 @@ public class TicketService {
 
         log.info("Found {} stale tickets to auto-close", uniqueTickets.size());
 
-        for (Ticket ticket : uniqueTickets.values()) {
+        for (Integer ticketNumber : uniqueTickets.keySet()) {
+            pace.awaitTurn(BulkJobPace.REQUESTS_TO_CLOSE);
+            // Someone may have replied or closed it while this job was waiting
+            Ticket ticket = currentTicket(ticketNumber);
+            if (ticket == null || ticket.isClosed() || ticket.getStatus() != autoCloseStatus || ticket.getUpdatedAt() >= cutoffTime) {
+                continue;
+            }
+
             try {
                 // Use closeTicketForAutoClose to differentiate from manual close
                 closeTicketForAutoClose(ticket, config.getAutoCloseMessage());
@@ -688,7 +700,14 @@ public class TicketService {
         int deletedCount = 0;
         int failedCount = 0;
 
-        for (Ticket ticket : uniqueTickets.values()) {
+        for (Integer ticketNumber : uniqueTickets.keySet()) {
+            pace.awaitTurn(BulkJobPace.REQUESTS_TO_DELETE);
+            // Someone may have reopened it while this job was waiting
+            Ticket ticket = currentTicket(ticketNumber);
+            if (ticket == null || !ticket.isClosed() || ticket.getClosedAt() >= retentionCutoff) {
+                continue;
+            }
+
             try {
                 // Delete the Discord channel first
                 boolean channelDeleted = discordService.deleteChannel(ticket);
@@ -774,6 +793,14 @@ public class TicketService {
                 continue;
             }
 
+            long lastUpdate = ticket.getUpdatedAt();
+            pace.awaitTurn(BulkJobPace.REQUESTS_TO_REMIND);
+            // Someone may have replied or closed it while this job was waiting
+            ticket = currentTicket(ticket.getTicketNumber());
+            if (ticket == null || ticket.isClosed() || ticket.getUpdatedAt() != lastUpdate) {
+                continue;
+            }
+
             // Send the reminder
             try {
                 notificationService.sendReminderToChannel(ticket, applicableThreshold, hoursSinceUpdate);
@@ -797,6 +824,10 @@ public class TicketService {
         if (remindersSent > 0) {
             log.info("Sent {} ticket reminders", remindersSent);
         }
+    }
+
+    private @Nullable Ticket currentTicket(int ticketNumber) {
+        return ticketRepository.findById(String.valueOf(ticketNumber)).orElse(null);
     }
 
     /**
@@ -834,6 +865,7 @@ public class TicketService {
         // Delete all ticket channels
         for (Ticket ticket : allTickets) {
             if (ticket.getChannelId() != null) {
+                pace.awaitTurn(BulkJobPace.REQUESTS_TO_DELETE);
                 if (discordService.deleteChannel(ticket)) {
                     channelsDeleted++;
                 } else {
