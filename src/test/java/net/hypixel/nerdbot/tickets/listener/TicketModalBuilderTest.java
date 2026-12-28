@@ -5,6 +5,7 @@ import net.dv8tion.jda.api.components.textinput.TextInput;
 import net.hypixel.nerdbot.tickets.config.TicketConfig;
 import net.hypixel.nerdbot.tickets.config.TicketTemplate;
 import net.hypixel.nerdbot.tickets.config.TicketTemplateField;
+import net.hypixel.nerdbot.tickets.util.TicketText;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -41,5 +42,12 @@ class TicketModalBuilderTest {
         assertEquals("What happened?", input.getPlaceHolder());
         assertEquals(2, input.getMinLength());
         assertEquals(100, input.getMaxLength());
+    }
+
+    @Test
+    void doesNotAddAnotherColonAfterQuestionOrColonLabels() {
+        assertEquals("What happened?", TicketText.labelHeading("What happened?"));
+        assertEquals("Account name:", TicketText.labelHeading("Account name:"));
+        assertEquals("Details:", TicketText.labelHeading("Details"));
     }
 }

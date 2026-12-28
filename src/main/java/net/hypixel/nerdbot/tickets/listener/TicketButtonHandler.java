@@ -175,11 +175,11 @@ public class TicketButtonHandler {
             // Use appropriate method based on transition type
             if (targetStatus == TicketStatus.CLOSED) {
                 // Closing - use closeTicket for full workflow (transcript, archive, etc.)
-                service.closeTicket(ticket, actor, "Closed via status change");
+                service.closeTicket(ticket, actor, null);
                 event.getHook().editOriginal("Ticket closed.").queue();
             } else if (currentStatus.isClosedState() && targetStatus == TicketStatus.OPEN) {
                 // Reopening - use reopenTicket for full workflow (unarchive, restore permissions, etc.)
-                service.reopenTicket(ticket, actor, "Reopened via status change");
+                service.reopenTicket(ticket, actor, null);
                 event.getHook().editOriginal("Ticket reopened.").queue();
             } else {
                 // Regular status change

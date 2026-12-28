@@ -12,14 +12,24 @@ import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel;
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
+import net.dv8tion.jda.api.components.container.Container;
+import net.dv8tion.jda.api.components.container.ContainerChildComponent;
+import net.dv8tion.jda.api.components.filedisplay.FileDisplay;
+import net.dv8tion.jda.api.components.section.Section;
+import net.dv8tion.jda.api.components.separator.Separator;
 import net.dv8tion.jda.api.components.selections.SelectOption;
 import net.dv8tion.jda.api.components.selections.StringSelectMenu;
+import net.dv8tion.jda.api.components.textdisplay.TextDisplay;
+import net.dv8tion.jda.api.components.thumbnail.Thumbnail;
+import net.dv8tion.jda.api.entities.emoji.Emoji;
 import net.dv8tion.jda.api.utils.FileUpload;
 import net.dv8tion.jda.api.utils.messages.MessageCreateData;
+import net.dv8tion.jda.api.utils.messages.MessageCreateBuilder;
+import net.dv8tion.jda.api.utils.messages.MessageEditBuilder;
 import net.dv8tion.jda.internal.utils.PermissionUtil;
 import net.hypixel.nerdbot.discord.role.RoleManager;
-import net.hypixel.nerdbot.marmalade.discord.MessageSplitter;
 import net.hypixel.nerdbot.tickets.util.TicketTranscriptGenerator;
+import net.hypixel.nerdbot.tickets.util.TicketText;
 import net.hypixel.nerdbot.tickets.control.BuiltInTicketActions;
 import net.hypixel.nerdbot.tickets.control.TicketAction;
 import net.hypixel.nerdbot.tickets.config.TicketConfig;
@@ -40,6 +50,9 @@ import java.util.Optional;
  */
 @Slf4j
 public class TicketDiscordService {
+
+    private static final int OPENING_BODY_LIMIT = 3_000;
+    static final int OPENING_DETAILS_ID = 10_001;
 
     private final TicketConfig config;
     private final TicketRepository ticketRepository;
@@ -91,19 +104,7 @@ public class TicketDiscordService {
         Category category = categoryOpt.get();
         Guild guild = category.getGuild();
         String channelName = generateChannelName(ticket, user);
-        String header = generateInitialPost(user, ticket, categoryName);
-
-        // Calculate how much description fits in first message
-        int remainingSpace = Message.MAX_CONTENT_LENGTH - header.length();
-        String firstMessageContent;
-        String remainingDescription = null;
-
-        if (description.length() <= remainingSpace) {
-            firstMessageContent = header + description;
-        } else {
-            firstMessageContent = header + description.substring(0, remainingSpace);
-            remainingDescription = description.substring(remainingSpace);
-        }
+        OpeningPost openingPost = buildOpeningPost(ticket, user, categoryName, description);
 
         try {
             // Create the private text channel with permission overwrites
@@ -136,23 +137,24 @@ public class TicketDiscordService {
             // Add ticket role permissions
             addTicketRolePermissions(channel, canGrantPinMessages);
 
-            // Send initial message
-            Message initialMessage = channel.sendMessage(MessageCreateData.fromContent(firstMessageContent)).complete();
+            // Send the V2 opening message before its overflow text, so controls are always first.
+            Message initialMessage = channel.sendMessage(openingPost.message()).complete();
 
-            // Send remaining description in follow-up messages
-            if (remainingDescription != null) {
-                List<String> chunks = MessageSplitter.split(remainingDescription);
+            if (!openingPost.overflow().isEmpty()) {
+                List<String> chunks = TicketText.splitLosslessly(openingPost.overflow(), Message.MAX_CONTENT_LENGTH);
                 for (String chunk : chunks) {
-                    channel.sendMessage(chunk).complete();
+                    if (chunk.isBlank()) {
+                        continue; // Discord rejects empty messages
+                    }
+                    channel.sendMessage(new MessageCreateBuilder()
+                            .setContent(chunk)
+                            .setAllowedMentions(List.of())
+                            .build())
+                        .complete();
                 }
             }
 
-            // Set up control panel
             ticket.setButtonControllerMessageId(initialMessage.getId());
-            initialMessage.editMessageComponents(buildControlPanelComponents(ticket).toArray(ActionRow[]::new)).queue(
-                null,
-                error -> log.error("Failed to add control panel to channel {}", channel.getId(), error)
-            );
 
             // Ping ticket role
             pingTicketRole(channel);
@@ -337,8 +339,17 @@ public class TicketDiscordService {
         // Upload to the ticket channel
         TextChannel ticketChannel = DiscordBotEnvironment.getBot().getJDA().getTextChannelById(ticket.getChannelId());
         if (ticketChannel != null) {
-            ticketChannel.sendMessage("**Ticket Closed** by " + closedByText + "\n**Reason:** " + reasonText)
-                .addFiles(FileUpload.fromData(transcriptBytes, fileName))
+            String closed = "## \uD83D\uDD12 Ticket closed\nClosed by " + closedByText + " <t:" + System.currentTimeMillis() / 1_000 + ":R>"
+                + (reason != null && !reason.isBlank() ? "\n### Reason\n" + TicketText.truncate(reason, 2_000) : "");
+            ticketChannel.sendMessage(new MessageCreateBuilder()
+                    .useComponentsV2(true)
+                    .setComponents(List.of(Container.of(
+                        TextDisplay.of(closed),
+                        Separator.createDivider(Separator.Spacing.SMALL),
+                        FileDisplay.fromFile(FileUpload.fromData(transcriptBytes, fileName))
+                    ).withAccentColor(getStatusColor(TicketStatus.CLOSED))))
+                    .setAllowedMentions(List.of())
+                    .build())
                 .queue(
                     null,
                     error -> log.error("Failed to upload transcript to ticket channel {}", ticket.getChannelId(), error)
@@ -415,11 +426,7 @@ public class TicketDiscordService {
                             Message firstMessage = messages.getFirst();
                             ticket.setButtonControllerMessageId(firstMessage.getId());
                             ticketRepository.saveToDatabase(ticket);
-                            firstMessage.editMessageComponents(buildControlPanelComponents(ticket).toArray(ActionRow[]::new))
-                                .queue(message -> onComplete.run(), failure -> {
-                                    log.debug("Skipping control panel update for {}: {}", ticket.getFormattedTicketId(), failure.getMessage());
-                                    onComplete.run();
-                                });
+                            refreshOpeningMessage(firstMessage, ticket, onComplete);
                         } else {
                             onComplete.run();
                         }
@@ -432,11 +439,7 @@ public class TicketDiscordService {
         }
 
         channel.retrieveMessageById(ticket.getButtonControllerMessageId())
-            .queue(message -> message.editMessageComponents(buildControlPanelComponents(ticket).toArray(ActionRow[]::new))
-                    .queue(success -> onComplete.run(), failure -> {
-                        log.debug("Skipping control panel update for {}: {}", ticket.getFormattedTicketId(), failure.getMessage());
-                        onComplete.run();
-                    }),
+            .queue(message -> refreshOpeningMessage(message, ticket, onComplete),
                 failure -> {
                     log.debug("Skipping control panel update for {}: {}", ticket.getFormattedTicketId(), failure.getMessage());
                     onComplete.run();
@@ -504,33 +507,138 @@ public class TicketDiscordService {
             .replaceAll("^-|-$", "");
     }
 
-    private String generateInitialPost(User user, Ticket ticket, String categoryName) {
-        StringBuilder post = new StringBuilder();
-        post.append(String.format("""
-                             **New Ticket %s**
-
-                             **User:** %s
-                             **User ID:** %s
-                             **Category:** %s
-                             **Created:** <t:%d:F>
-                             """,
-            ticket.getFormattedTicketId(),
-            user.getAsMention(),
-            user.getId(),
-            categoryName,
-            ticket.getCreatedAt() / 1_000
-        ));
-
-        // Add custom fields if present
-        if (ticket.hasCustomFields()) {
-            post.append("\n");
-            for (var field : ticket.getCustomFieldValues()) {
-                post.append("**").append(field.getLabel()).append(":** ").append(field.getValue()).append("\n");
-            }
+    private void refreshOpeningMessage(Message message, Ticket ticket, Runnable onComplete) {
+        if (!message.isUsingComponentsV2()) {
+            // Production messages created before Components V2 retain their original content.
+            message.editMessageComponents(buildControlPanelComponents(ticket).toArray(ActionRow[]::new))
+                .queue(success -> onComplete.run(), failure -> {
+                    log.debug("Skipping control panel update for {}: {}", ticket.getFormattedTicketId(), failure.getMessage());
+                    onComplete.run();
+                });
+            return;
         }
 
-        post.append("\n**Description:**\n");
-        return post.toString();
+        refreshV2ControlsOnly(message, ticket, onComplete);
+    }
+
+    private void refreshV2ControlsOnly(Message message, Ticket ticket, Runnable onComplete) {
+        try {
+            Container existing = message.getComponents().getFirst().asContainer();
+            Container refreshed = refreshOpeningContainer(existing, openingDetails(ticket),
+                buildControlPanelComponents(ticket), getStatusColor(ticket.getStatus()));
+            message.editMessage(new MessageEditBuilder()
+                    .useComponentsV2(true)
+                    .setComponents(List.of(refreshed))
+                    .build())
+                .queue(success -> onComplete.run(), failure -> {
+                    log.debug("Skipping partial V2 control panel update for {}: {}", ticket.getFormattedTicketId(), failure.getMessage());
+                    onComplete.run();
+                });
+        } catch (RuntimeException exception) {
+            log.warn("Couldn't update the controls for {}", ticket.getFormattedTicketId(), exception);
+            onComplete.run();
+        }
+    }
+
+    private static boolean isTicketControlRow(ActionRow row) {
+        return row.getActionComponents().stream().anyMatch(component ->
+            component.getCustomId().startsWith("ticket:action:") || component.getCustomId().equals("ticket:status-select")
+        );
+    }
+
+    static Container refreshOpeningContainer(Container existing, String details, List<ActionRow> controls, int accentColor) {
+        List<ContainerChildComponent> components = new ArrayList<>();
+        for (var component : existing.getComponents()) {
+            if (component.getUniqueId() == OPENING_DETAILS_ID) {
+                components.add(TextDisplay.of(details).withUniqueId(OPENING_DETAILS_ID));
+            } else if (component.getType() != net.dv8tion.jda.api.components.Component.Type.ACTION_ROW
+                || !isTicketControlRow(component.asActionRow())) {
+                components.add(component);
+            }
+        }
+        components.addAll(controls);
+        return existing.withComponents(components).withAccentColor(accentColor);
+    }
+
+    private OpeningPost buildOpeningPost(Ticket ticket, User owner, String categoryName, String description) {
+        String details = openingDetails(ticket);
+        String heading = "# " + limitText(categoryName, 300) + "\n-# Ticket " + ticket.getFormattedTicketId();
+        String opened = "Opened by " + owner.getAsMention() + " <t:" + ticket.getCreatedAt() / 1_000 + ":R>";
+        String footer = "-# User ID: " + ticket.getOwnerId() + " \u2022 <t:" + ticket.getCreatedAt() / 1_000 + ":f>";
+        OpeningText text = splitOpeningText(heading + opened, details, footer, openingBody(ticket, description));
+
+        List<ContainerChildComponent> components = new ArrayList<>();
+        components.add(Section.of(Thumbnail.fromUrl(owner.getEffectiveAvatarUrl()), TextDisplay.of(heading), TextDisplay.of(opened)));
+        components.add(TextDisplay.of(details).withUniqueId(OPENING_DETAILS_ID));
+        components.add(Separator.createDivider(Separator.Spacing.LARGE));
+        if (!text.visibleBody().isEmpty()) {
+            components.add(TextDisplay.of(text.visibleBody()));
+        }
+        components.add(Separator.createDivider(Separator.Spacing.LARGE));
+        components.add(TextDisplay.of(footer));
+        components.addAll(buildControlPanelComponents(ticket));
+        Container container = Container.of(components).withAccentColor(getStatusColor(ticket.getStatus()));
+        MessageCreateData message = new MessageCreateBuilder()
+            .useComponentsV2(true)
+            .setComponents(List.of(container))
+            .setAllowedMentions(List.of())
+            .mentionUsers(ticket.getOwnerId())
+            .build();
+        return new OpeningPost(message, text.overflow());
+    }
+
+    private String openingDetails(Ticket ticket) {
+        String emoji = config.getStatusEmoji(ticket.getStatus()).map(value -> value + " ").orElse("");
+        return emoji + "**" + limitText(config.getStatusDisplayName(ticket.getStatus()), 200) + "**\u2003\u2003"
+            + (ticket.isClaimed() ? "\uD83D\uDE4B Claimed by <@" + ticket.getClaimedById() + ">" : "\uD83D\uDE4B Waiting for someone to claim it");
+    }
+
+    static OpeningText splitOpeningText(String heading, String details, String subtext, String body) {
+        int fixedLength = heading.length() + details.length() + subtext.length();
+        // Keep the boundary stable when the status or claimant text changes, so existing
+        // follow-up messages continue exactly where the opening container ends.
+        int bodyLength = Math.min(OPENING_BODY_LIMIT, Math.max(0, Message.MAX_CONTENT_LENGTH_COMPONENT_V2 - fixedLength));
+        int visibleEnd = Math.min(body.length(), bodyLength);
+        if (visibleEnd > 0 && visibleEnd < body.length()
+            && Character.isHighSurrogate(body.charAt(visibleEnd - 1))
+            && Character.isLowSurrogate(body.charAt(visibleEnd))) {
+            visibleEnd--;
+        }
+        String visibleBody = body.substring(0, visibleEnd);
+        return new OpeningText(visibleBody, body.substring(visibleBody.length()));
+    }
+
+    /** The submitted form. Tickets with fields leave the description out, because it repeats the same answers. */
+    static String openingBody(Ticket ticket, String description) {
+        if (!ticket.hasCustomFields()) {
+            return "### Description\n" + description;
+        }
+
+        StringBuilder body = new StringBuilder();
+        for (var field : ticket.getCustomFieldValues()) {
+            body.append("### ").append(field.getLabel()).append("\n")
+                .append(field.getValue()).append("\n\n");
+        }
+        return body.toString().trim();
+    }
+
+    private static String limitText(String text, int maxLength) {
+        return text.length() <= maxLength ? text : text.substring(0, maxLength);
+    }
+
+    private static int getStatusColor(TicketStatus status) {
+        return switch (status) {
+            case CLOSED -> 0xED4245;
+            case IN_PROGRESS -> 0xFEE75C;
+            case AWAITING_RESPONSE -> 0xFAA61A;
+            case OPEN -> 0x57F287;
+        };
+    }
+
+    private record OpeningPost(MessageCreateData message, String overflow) {
+    }
+
+    record OpeningText(String visibleBody, String overflow) {
     }
 
     private List<ActionRow> buildControlPanelComponents(Ticket ticket) {
@@ -539,7 +647,8 @@ public class TicketDiscordService {
         // Add claim button if applicable (kept as a button for quick access)
         TicketAction claimAction = BuiltInTicketActions.CLAIM;
         if (claimAction.isVisible(ticket)) {
-            Button claimButton = Button.of(claimAction.getStyle(), "ticket:action:" + claimAction.getId(), claimAction.getLabel());
+            Button claimButton = Button.of(claimAction.getStyle(), "ticket:action:" + claimAction.getId(), claimAction.getLabel())
+                .withEmoji(Emoji.fromUnicode("\uD83D\uDE4B"));
             if (!claimAction.isEnabled(ticket)) {
                 claimButton = claimButton.withDisabled(true);
             }
@@ -568,7 +677,7 @@ public class TicketDiscordService {
             // Add emoji if configured
             Optional<String> emoji = config.getStatusEmoji(targetStatus);
             if (emoji.isPresent()) {
-                option = option.withEmoji(net.dv8tion.jda.api.entities.emoji.Emoji.fromUnicode(emoji.get()));
+                option = option.withEmoji(Emoji.fromUnicode(emoji.get()));
             }
 
             options.add(option);

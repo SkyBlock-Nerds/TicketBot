@@ -123,7 +123,7 @@ public class TicketBot extends AbstractDiscordBot {
 
         // Initialize ticket system
         if (config.getTicketConfig() != null && !config.getTicketConfig().getTicketCategoryId().isEmpty()) {
-            TicketService.getInstance();
+            TicketService.getInstance().getPanelService().refreshPostedPanels(jda);
             log.info("Ticket system initialized");
         } else {
             log.warn("Ticket config not found or ticketCategoryId is empty!");
