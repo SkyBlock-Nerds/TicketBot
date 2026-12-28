@@ -292,9 +292,9 @@ public class TicketDiscordService {
 
         unarchiveInternalThread(ticket);
 
-        // Move back to open ticket category
+        // Always ask Discord to move it: the cached parent can be stale, and skipping leaves an open ticket under closed ones
         Optional<Category> openCategory = getTicketCategory();
-        if (openCategory.isPresent() && !channel.getParentCategoryId().equals(openCategory.get().getId())) {
+        if (openCategory.isPresent()) {
             channel.getManager()
                 .setParent(openCategory.get())
                 .queue(
