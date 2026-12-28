@@ -14,6 +14,7 @@ import net.hypixel.nerdbot.discord.util.DiscordBotEnvironment;
 import net.hypixel.nerdbot.tickets.listener.TicketListener;
 import net.hypixel.nerdbot.tickets.service.TicketService;
 import net.hypixel.nerdbot.tickets.config.TicketBotConfig;
+import net.hypixel.nerdbot.tickets.validation.TicketFormValidation;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -39,6 +40,15 @@ public class TicketBot extends AbstractDiscordBot {
     @Override
     public TicketBotConfig getConfig() {
         return (TicketBotConfig) super.getConfig();
+    }
+
+    @Override
+    public synchronized void loadConfig() {
+        super.loadConfig();
+        TicketBotConfig config = getConfig();
+        if (config.getTicketConfig() != null) {
+            TicketFormValidation.logInvalidTemplates(config.getTicketConfig());
+        }
     }
 
     /**
