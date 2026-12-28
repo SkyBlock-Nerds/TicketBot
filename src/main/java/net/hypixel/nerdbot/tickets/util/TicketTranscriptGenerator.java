@@ -64,7 +64,7 @@ public class TicketTranscriptGenerator {
             sb.append("-".repeat(60)).append("\n\n");
 
             for (TicketFieldValue field : ticket.getCustomFieldValues()) {
-                sb.append(field.getLabel()).append(":\n");
+                sb.append(TicketText.labelHeading(field.getLabel())).append("\n");
                 sb.append(field.getValue()).append("\n\n");
             }
         }

@@ -12,13 +12,14 @@ import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.events.channel.ChannelDeleteEvent;
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
+import net.dv8tion.jda.api.events.interaction.component.GenericComponentInteractionCreateEvent;
 import net.dv8tion.jda.api.events.interaction.component.StringSelectInteractionEvent;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
 import net.dv8tion.jda.api.hooks.SubscribeEvent;
-import net.dv8tion.jda.api.components.actionrow.ActionRow;
-import net.dv8tion.jda.api.components.selections.SelectOption;
-import net.dv8tion.jda.api.components.selections.StringSelectMenu;
+import net.dv8tion.jda.api.components.container.Container;
+import net.dv8tion.jda.api.components.textdisplay.TextDisplay;
 import net.dv8tion.jda.api.modals.Modal;
+import net.dv8tion.jda.api.utils.messages.MessageEditBuilder;
 import net.dv8tion.jda.api.interactions.modals.ModalMapping;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.hypixel.nerdbot.marmalade.discord.EmbedFactory;
@@ -28,6 +29,8 @@ import net.hypixel.nerdbot.tickets.config.TicketTemplate;
 import net.hypixel.nerdbot.tickets.config.TicketTemplateField;
 import net.hypixel.nerdbot.tickets.model.Ticket;
 import net.hypixel.nerdbot.tickets.model.TicketFieldValue;
+import net.hypixel.nerdbot.tickets.util.TicketPanels;
+import net.hypixel.nerdbot.tickets.util.TicketText;
 import net.hypixel.nerdbot.tickets.validation.TicketFormValidation;
 import net.hypixel.nerdbot.discord.util.DiscordBotEnvironment;
 
@@ -44,6 +47,8 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 public class TicketListener {
+
+    private static final String CATEGORY_REMOVED = "That category isn't available any more. Please choose another one.";
 
     @SubscribeEvent
     public void onPrivateMessage(MessageReceivedEvent event) {
@@ -112,27 +117,7 @@ public class TicketListener {
         User user = event.getUser();
 
         if (componentId.equals("ticket:select-category")) {
-            String categoryId = event.getValues().getFirst();
-            TicketConfig config = TicketBot.config().getTicketConfig();
-
-            Optional<String> formProblem = TicketFormValidation.problemForCategory(config, categoryId);
-            if (formProblem.isPresent()) {
-                event.reply("The form for this ticket category is currently unavailable. Please contact staff.")
-                    .setEphemeral(true)
-                    .queue(null, error -> log.error("Failed to report unavailable ticket form", error));
-                return;
-            }
-
-            // Always use modal flow for the new ephemeral-based ticket creation
-            Optional<TicketTemplate> templateOpt = config.getTemplateForCategory(categoryId);
-            Modal modal = templateOpt
-                .map(ticketTemplate -> TicketModalBuilder.buildFromTemplate(ticketTemplate, user.getId()))
-                .orElseGet(() -> TicketModalBuilder.buildDefault(categoryId, user.getId(), config));
-
-            event.replyModal(modal).queue(
-                null,
-                error -> log.error("Failed to show modal to user {}", user.getId(), error)
-            );
+            openTicketForm(event, event.getValues().getFirst());
         }
 
         // Handle status change select menu
@@ -146,6 +131,54 @@ public class TicketListener {
         }
     }
 
+    /** Tells people who can't open a ticket why, before they fill in a form. */
+    private static boolean rejectNewTicket(GenericComponentInteractionCreateEvent event, TicketConfig config) {
+        String userId = event.getUser().getId();
+        if (config.isUserBlacklisted(userId)) {
+            event.reply(config.getBlacklistMessage())
+                .setEphemeral(true)
+                .queue(null, error -> log.error("Failed to send blacklist message", error));
+            return true;
+        }
+
+        int openTickets = TicketService.getInstance().getTicketRepository().findOpenTicketsByUser(userId).size();
+        if (openTickets >= config.getMaxOpenTicketsPerUser()) {
+            event.reply("You already have " + openTickets + (openTickets == 1 ? " open ticket" : " open tickets")
+                    + ". Please wait for one to be resolved before opening another.")
+                .setEphemeral(true)
+                .queue(null, error -> log.error("Failed to send max tickets message", error));
+            return true;
+        }
+        return false;
+    }
+
+    private static void openTicketForm(GenericComponentInteractionCreateEvent event, String categoryId) {
+        TicketConfig config = TicketBot.config().getTicketConfig();
+        String userId = event.getUser().getId();
+
+        if (rejectNewTicket(event, config)) {
+            return;
+        }
+        if (config.getCategoryById(categoryId).isEmpty()) {
+            event.reply(CATEGORY_REMOVED)
+                .setEphemeral(true)
+                .queue(null, error -> log.error("Failed to report removed ticket category", error));
+            return;
+        }
+        if (TicketFormValidation.problemForCategory(config, categoryId).isPresent()) {
+            event.reply("The form for this ticket category is currently unavailable. Please contact staff.")
+                .setEphemeral(true)
+                .queue(null, error -> log.error("Failed to report unavailable ticket form", error));
+            return;
+        }
+
+        Modal modal = config.getTemplateForCategory(categoryId)
+            .map(template -> TicketModalBuilder.buildFromTemplate(template, userId))
+            .orElseGet(() -> TicketModalBuilder.buildDefault(categoryId, userId, config));
+
+        event.replyModal(modal).queue(null, error -> log.error("Failed to show modal to user {}", userId, error));
+    }
+
     @SubscribeEvent
     public void onModalInteraction(ModalInteractionEvent event) {
         String modalId = event.getModalId();
@@ -156,7 +189,7 @@ public class TicketListener {
         }
 
         // Modal ID format: ticket-create-{userId}-{categoryId}
-        String[] parts = modalId.split("-");
+        String[] parts = modalId.split("-", 4);
         if (parts.length < 4) {
             event.reply("Invalid modal data.").setEphemeral(true).queue(
                 null,
@@ -176,19 +209,23 @@ public class TicketListener {
             return;
         }
 
-        event.deferReply(true).queue(
-            null,
-            error -> log.error("Failed to defer modal reply for user {}", userId, error)
-        );
+        // The public panel opens forms too, and must stay as it is
+        boolean canEditPicker = event.getMessage() != null && event.getMessage().isEphemeral();
+        if (canEditPicker) {
+            event.deferEdit().complete();
+        } else {
+            event.deferReply(true).complete();
+        }
 
         // Build description and extract field values from modal
         StringBuilder description = new StringBuilder();
         TicketConfig config = TicketBot.config().getTicketConfig();
+        if (config.getCategoryById(categoryId).isEmpty()) {
+            replyToModal(event, canEditPicker, CATEGORY_REMOVED, userId);
+            return;
+        }
         if (TicketFormValidation.problemForCategory(config, categoryId).isPresent()) {
-            event.getHook().editOriginal("The form for this ticket category is currently unavailable. Please contact staff.").queue(
-                null,
-                error -> log.error("Failed to report unavailable ticket form to user {}", userId, error)
-            );
+            replyToModal(event, canEditPicker, "The form for this ticket category is currently unavailable. Please contact staff.", userId);
             return;
         }
         Optional<TicketTemplate> templateOpt = config.getTemplateForCategory(categoryId);
@@ -222,10 +259,7 @@ public class TicketListener {
                 String errorMessage = validator.getErrors().stream()
                     .map(e -> "- " + e.fieldName() + ": " + e.message())
                     .collect(Collectors.joining("\n"));
-                event.getHook().editOriginal("Please fix the following errors:\n" + errorMessage).queue(
-                    null,
-                    error -> log.error("Failed to send validation error reply to user {}", userId, error)
-                );
+                replyToModal(event, canEditPicker, "Please fix the following errors:\n" + errorMessage, userId);
                 return;
             }
 
@@ -233,7 +267,7 @@ public class TicketListener {
                 ModalMapping mapping = event.getValue(field.getId());
                 if (mapping != null && !mapping.getAsString().isEmpty()) {
                     String value = mapping.getAsString();
-                    description.append("**").append(field.getLabel()).append(":**\n");
+                    description.append("**").append(TicketText.labelHeading(field.getLabel())).append("**\n");
                     description.append(value).append("\n\n");
 
                     // Store for structured field storage
@@ -249,42 +283,19 @@ public class TicketListener {
 
         try {
             TicketService ticketService = TicketService.getInstance();
-            Ticket ticket = ticketService.createTicket(event.getUser(), categoryId, description.toString().trim());
+            Ticket ticket = ticketService.createTicket(event.getUser(), categoryId, description.toString().trim(), fieldDataList);
 
-            // Store custom field values on the ticket
-            for (TicketFieldValue fieldValue : fieldDataList) {
-                ticket.addCustomField(fieldValue);
-            }
-
-            // Save updated ticket with custom fields
-            if (!fieldDataList.isEmpty()) {
-                ticketService.getTicketRepository().saveToDatabase(ticket);
-                log.debug("Stored {} custom fields for ticket {}", fieldDataList.size(), ticket.getFormattedTicketId());
-            }
-
-            event.getHook().editOriginal(String.format("""
-                                                       **Ticket Created Successfully!**
-
-                                                       **Ticket ID:** %s
-                                                       **Category:** %s
-
-                                                       Your ticket has been created: <#%s>
-                                                       Our team will respond shortly.
-                                                       """, ticket.getFormattedTicketId(), config.getCategoryDisplayName(categoryId), ticket.getChannelId())).queue(
-                null,
-                error -> log.error("Failed to send ticket confirmation to user {}", userId, error)
-            );
+            String confirmation = "Your ticket is <#" + ticket.getChannelId() + ">. Our team will reply there.";
+            event.getHook().editOriginal(new MessageEditBuilder()
+                    .useComponentsV2(true)
+                    .setComponents(List.of(buildCreatedCard(ticket, config.getCategoryDisplayName(categoryId), confirmation)))
+                    .build())
+                .queue(null, error -> log.error("Failed to send ticket confirmation to user {}", userId, error));
         } catch (IllegalStateException e) {
-            event.getHook().editOriginal("Error: " + e.getMessage()).queue(
-                null,
-                error -> log.error("Failed to send error response to user {}", userId, error)
-            );
+            replyToModal(event, canEditPicker, "Error: " + e.getMessage(), userId);
         } catch (Exception e) {
             log.error("Failed to create ticket from modal for user {}", userId, e);
-            event.getHook().editOriginal("An error occurred while creating your ticket.").queue(
-                null,
-                error -> log.error("Failed to send error response to user {}", userId, error)
-            );
+            replyToModal(event, canEditPicker, "An error occurred while creating your ticket.", userId);
         }
     }
 
@@ -298,56 +309,20 @@ public class TicketListener {
                 // Show ephemeral category selection
                 TicketConfig config = TicketBot.config().getTicketConfig();
 
-                // Check if user is blacklisted
-                if (config.isUserBlacklisted(user.getId())) {
-                    event.reply(config.getBlacklistMessage())
-                        .setEphemeral(true)
-                        .queue(null, error -> log.error("Failed to send blacklist message", error));
+                if (rejectNewTicket(event, config)) {
                     return;
                 }
 
-                // Check max open tickets
-                int openTickets = TicketService.getInstance().getTicketRepository()
-                    .findOpenTicketsByUser(user.getId()).size();
-                if (openTickets >= config.getMaxOpenTicketsPerUser()) {
-                    event.reply("You already have " + openTickets + " open ticket(s). Please wait for your existing tickets to be resolved before creating a new one.")
-                        .setEphemeral(true)
-                        .queue(null, error -> log.error("Failed to send max tickets message", error));
-                    return;
-                }
-
-                List<SelectOption> categoryOptions = config.getCategories().stream()
-                    .map(c -> SelectOption.of(c.getDisplayName(), c.getId())
-                        .withDescription(c.getDescription()))
-                    .toList();
-
-                StringSelectMenu categoryMenu = StringSelectMenu.create("ticket:select-category")
-                    .setPlaceholder("Select a category...")
-                    .addOptions(categoryOptions)
-                    .build();
-
-                event.reply("**Select a category for your ticket:**")
+                event.reply(TicketPanels.picker(config))
                     .setEphemeral(true)
-                    .addComponents(ActionRow.of(categoryMenu))
                     .queue(null, error -> log.error("Failed to show category selection", error));
             }
             case "ticket:new" -> {
                 // Legacy DM flow - redirect to ephemeral flow
                 TicketConfig config = TicketBot.config().getTicketConfig();
 
-                List<SelectOption> categoryOptions = config.getCategories().stream()
-                    .map(c -> SelectOption.of(c.getDisplayName(), c.getId())
-                        .withDescription(c.getDescription()))
-                    .toList();
-
-                StringSelectMenu categoryMenu = StringSelectMenu.create("ticket:select-category")
-                    .setPlaceholder("Select a category...")
-                    .addOptions(categoryOptions)
-                    .build();
-
-                event.reply("**Select a category for your ticket:**")
+                event.reply(TicketPanels.picker(config))
                     .setEphemeral(true)
-                    .addComponents(ActionRow.of(categoryMenu))
                     .queue(null, error -> log.error("Failed to show category selection", error));
             }
             case "ticket:menu", "ticket:cancel" -> {
@@ -361,7 +336,9 @@ public class TicketListener {
             case "ticket:channel:claim" -> handleChannelControlButton(event, ChannelButtonAction.CLAIM);
             default -> {
                 // Handle action-based buttons (ticket:action:*) and status transition buttons (ticket:status:*)
-                if (componentId.startsWith("ticket:action:") || componentId.startsWith("ticket:status:")) {
+                if (componentId.startsWith(TicketPanels.CATEGORY_BUTTON_PREFIX)) {
+                    openTicketForm(event, componentId.substring(TicketPanels.CATEGORY_BUTTON_PREFIX.length()));
+                } else if (componentId.startsWith("ticket:action:") || componentId.startsWith("ticket:status:")) {
                     event.deferReply(true).queue(
                         null,
                         error -> log.error("Failed to defer reply for ticket button", error)
@@ -391,6 +368,23 @@ public class TicketListener {
 
         return member.getRoles().stream()
             .anyMatch(role -> role.getPositionRaw() >= targetRole.getPositionRaw());
+    }
+
+    private static Container buildCreatedCard(Ticket ticket, String categoryName, String confirmation) {
+        return Container.of(
+            TextDisplay.of("## \u2705 Ticket " + ticket.getFormattedTicketId() + " created\n-# " + categoryName),
+            TextDisplay.of(confirmation)
+        ).withAccentColor(0x57F287);
+    }
+
+    private static void replyToModal(ModalInteractionEvent event, boolean pickerWasEdited, String message, String userId) {
+        if (pickerWasEdited) {
+            event.getHook().sendMessage(message).setEphemeral(true).queue(
+                null, error -> log.error("Failed to send modal response to user {}", userId, error));
+        } else {
+            event.getHook().editOriginal(message).queue(
+                null, error -> log.error("Failed to send modal response to user {}", userId, error));
+        }
     }
 
     @SubscribeEvent

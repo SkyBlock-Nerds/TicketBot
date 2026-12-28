@@ -44,9 +44,9 @@ public class TicketConfig {
      * categories
      */
     private List<TicketCategory> categories = new ArrayList<>(List.of(
-        new TicketCategory("general", "General", "General support questions"),
-        new TicketCategory("bug_report", "Bug Report", "Report a bug or issue"),
-        new TicketCategory("appeal", "Appeal", "Appeal a moderation action")
+        new TicketCategory("general", "General", "General support questions", "\uD83D\uDCAC"),
+        new TicketCategory("bug_report", "Bug Report", "Report a bug or issue", "\uD83D\uDC1B"),
+        new TicketCategory("appeal", "Appeal", "Appeal a moderation action", "\u2696\uFE0F")
     ));
 
     /**
@@ -419,5 +419,7 @@ public class TicketConfig {
         private String id;
         private String displayName;
         private String description;
+        /** Shown next to the category. Optional. */
+        private String emoji;
     }
 }

@@ -8,12 +8,9 @@ import net.aerh.slashcommands.api.annotations.SlashCommand;
 import net.aerh.slashcommands.api.annotations.SlashOption;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
-import net.dv8tion.jda.api.entities.emoji.Emoji;
 import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
 import net.dv8tion.jda.api.interactions.commands.Command;
-import net.dv8tion.jda.api.components.actionrow.ActionRow;
-import net.dv8tion.jda.api.components.buttons.Button;
 import net.dv8tion.jda.api.utils.FileUpload;
 import net.hypixel.nerdbot.tickets.service.TicketService;
 import net.hypixel.nerdbot.marmalade.csv.CSVData;
@@ -70,29 +67,19 @@ public class TicketCommands {
             return;
         }
 
-        String embedTitle = title != null ? title : "Tickets";
-        String embedDescription = description != null
+        String panelTitle = title != null && !title.isBlank() ? title : "How can we help?";
+        String panelDescription = description != null && !description.isBlank()
             ? description.replace("\\n", "\n")
-            : """
-              Need help? Click the button below to create a ticket.
+            : "Pick what fits best and tell us what's going on. We'll reply in a private channel.";
 
-              Our team will assist you as soon as possible.
-              """;
-
-        EmbedBuilder embed = EmbedFactory.info(embedTitle, embedDescription);
-
-        Button createButton = Button.primary("ticket:create", "Create Ticket")
-            .withEmoji(Emoji.fromUnicode("\uD83C\uDFAB")); // 🎫
-
-        channel.sendMessageEmbeds(embed.build())
-            .setComponents(ActionRow.of(createButton))
-            .queue(
-                success -> event.getHook().editOriginal("Ticket panel posted successfully.").queue(),
-                error -> {
-                    log.error("Failed to post ticket panel", error);
-                    event.getHook().editOriginal("Failed to post ticket panel: " + error.getMessage()).queue();
-                }
-            );
+        TicketService.getInstance().getPanelService().post(channel, panelTitle, panelDescription).whenComplete((message, error) -> {
+            if (error == null) {
+                event.getHook().editOriginal("Ticket panel posted successfully.").queue();
+            } else {
+                log.error("Failed to post ticket panel", error);
+                event.getHook().editOriginal("Failed to post ticket panel: " + error.getMessage()).queue();
+            }
+        });
     }
 
     @SlashCommand(

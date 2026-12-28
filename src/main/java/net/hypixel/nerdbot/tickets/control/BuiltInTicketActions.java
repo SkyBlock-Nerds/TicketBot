@@ -35,7 +35,7 @@ public class BuiltInTicketActions {
 
         @Override
         public boolean isVisible(Ticket ticket) {
-            return !ticket.isClosed();
+            return !ticket.isClosed() && !ticket.isClaimed();
         }
 
         @Override
@@ -48,7 +48,10 @@ public class BuiltInTicketActions {
             try {
                 TicketService service = TicketService.getInstance();
                 service.claimTicket(ticket, actor);
-                event.getHook().editOriginal("You have claimed ticket " + ticket.getFormattedTicketId() + ".").queue();
+                event.getHook().deleteOriginal().queue(
+                    null,
+                    error -> log.debug("Failed to remove claim confirmation for ticket {}", ticket.getFormattedTicketId(), error)
+                );
             } catch (Exception e) {
                 log.error("Failed to claim ticket {}", ticket.getFormattedTicketId(), e);
                 event.getHook().editOriginal(ERROR_MESSAGE).queue();

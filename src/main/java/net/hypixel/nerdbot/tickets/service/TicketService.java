@@ -18,9 +18,11 @@ import net.hypixel.nerdbot.tickets.config.TicketReminderThreshold;
 import net.hypixel.nerdbot.tickets.model.ChannelIndexStats;
 import net.hypixel.nerdbot.tickets.model.Ticket;
 import net.hypixel.nerdbot.tickets.model.TicketMessage;
+import net.hypixel.nerdbot.tickets.model.TicketFieldValue;
 import net.hypixel.nerdbot.tickets.model.TicketReservationResult;
 import net.hypixel.nerdbot.tickets.model.TicketStatus;
 import net.hypixel.nerdbot.tickets.repository.TicketMessageArchiveRepository;
+import net.hypixel.nerdbot.tickets.repository.TicketPanelRepository;
 import net.hypixel.nerdbot.tickets.repository.TicketRepository;
 import net.hypixel.nerdbot.discord.util.DiscordBotEnvironment;
 
@@ -51,6 +53,8 @@ public class TicketService {
     private final TicketMessageArchiveRepository messageArchiveRepository;
     private final BulkJobPace pace;
     @Getter
+    private final TicketPanelService panelService;
+    @Getter
     private final TicketDiscordService discordService;
     @Getter
     private final TicketNotificationService notificationService;
@@ -63,14 +67,17 @@ public class TicketService {
      * @param config                   ticket configuration backing this service
      * @param ticketRepository         repository used for ticket persistence
      * @param messageArchiveRepository repository used for message overflow archiving
+     * @param panelRepository          repository of posted ticket panels
      * @param pace                     what jobs over many tickets wait on before each one
      */
     private TicketService(TicketConfig config, TicketRepository ticketRepository,
-                          TicketMessageArchiveRepository messageArchiveRepository, BulkJobPace pace) {
+                          TicketMessageArchiveRepository messageArchiveRepository, TicketPanelRepository panelRepository,
+                          BulkJobPace pace) {
         this.config = config;
         this.ticketRepository = ticketRepository;
         this.messageArchiveRepository = messageArchiveRepository;
         this.pace = pace;
+        this.panelService = new TicketPanelService(config, panelRepository);
         this.discordService = new TicketDiscordService(config, ticketRepository);
         this.notificationService = new TicketNotificationService(config);
         this.activityLogger = new TicketActivityLogger(config);
@@ -99,7 +106,9 @@ public class TicketService {
                         .getRepositoryManager().getRepository(TicketRepository.class);
                     TicketMessageArchiveRepository archiveRepository = BotEnvironment.getBot().getDatabase()
                         .getRepositoryManager().getRepository(TicketMessageArchiveRepository.class);
-                    instance = new TicketService(config, repository, archiveRepository, TicketBot.bulkJobPace());
+                    TicketPanelRepository panelRepository = BotEnvironment.getBot().getDatabase()
+                        .getRepositoryManager().getRepository(TicketPanelRepository.class);
+                    instance = new TicketService(config, repository, archiveRepository, panelRepository, TicketBot.bulkJobPace());
                 }
             }
         }
@@ -173,6 +182,13 @@ public class TicketService {
      * @throws IllegalStateException    if max tickets reached or channel not found
      */
     public Ticket createTicket(User user, String categoryId, String description) {
+        return createTicket(user, categoryId, description, List.of());
+    }
+
+    /**
+     * Create a ticket with submitted form fields available before the opening message is posted.
+     */
+    public Ticket createTicket(User user, String categoryId, String description, List<TicketFieldValue> customFields) {
         // Validate inputs
         TicketValidation.validateUserNotBlacklisted(user.getId(), config);
         TicketValidation.validateCategoryId(categoryId, config);
@@ -197,6 +213,7 @@ public class TicketService {
         int ticketNumber = reservation.ticketNumber();
         Ticket ticket = new Ticket(ticketNumber, user.getId());
         ticket.setTicketCategoryId(categoryId);
+        customFields.forEach(ticket::addCustomField);
 
         String categoryName = config.getCategories().stream()
             .filter(c -> c.getId().equals(categoryId))
@@ -490,8 +507,7 @@ public class TicketService {
         // Unarchive channel and send message
         discordService.ensureButtonControllerMessageId(ticket);
         discordService.unarchiveChannel(ticket, () -> {
-            String reasonText = reason != null ? reason : "No reason provided";
-            notificationService.sendToChannel(ticket, "**Ticket Reopened** by <@" + reopenedBy.getId() + ">\n**Reason:** " + reasonText);
+            notificationService.notifyTicketReopenedInChannel(ticket, reopenedBy, reason);
             discordService.refreshControlPanel(ticket);
         });
 

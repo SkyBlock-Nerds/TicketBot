@@ -3,12 +3,21 @@ package net.hypixel.nerdbot.tickets.service;
 import lombok.extern.slf4j.Slf4j;
 import net.dv8tion.jda.api.entities.User;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
+import net.dv8tion.jda.api.entities.channel.concrete.ThreadChannel;
+import net.dv8tion.jda.api.exceptions.ErrorResponseException;
+import net.dv8tion.jda.api.requests.ErrorResponse;
 import net.dv8tion.jda.api.EmbedBuilder;
+import net.dv8tion.jda.api.components.container.Container;
+import net.dv8tion.jda.api.components.textdisplay.TextDisplay;
+import net.dv8tion.jda.api.utils.messages.MessageCreateBuilder;
+import net.hypixel.nerdbot.tickets.util.TicketText;
 import net.hypixel.nerdbot.marmalade.discord.EmbedFactory;
 import net.hypixel.nerdbot.tickets.config.TicketConfig;
 import net.hypixel.nerdbot.tickets.config.TicketReminderThreshold;
 import net.hypixel.nerdbot.tickets.model.Ticket;
 import net.hypixel.nerdbot.discord.util.DiscordBotEnvironment;
+
+import java.util.List;
 
 /**
  * Sends ticket notifications via DM (closure/reopen) and reminder messages to channels.
@@ -47,7 +56,7 @@ public class TicketNotificationService {
             .flatMap(ch -> ch.sendMessageEmbeds(embed.build()))
             .queue(
                 success -> log.debug("Notified user {} of ticket close", owner.getId()),
-                error -> log.error("Failed to notify user {} of ticket close", owner.getId(), error)
+                error -> handleCloseNotificationFailure(ticket, owner, error)
             );
     }
 
@@ -73,7 +82,7 @@ public class TicketNotificationService {
             .flatMap(ch -> ch.sendMessageEmbeds(embed.build()))
             .queue(
                 success -> log.debug("Notified user {} of ticket reopen", owner.getId()),
-                error -> log.error("Failed to notify user {} of ticket reopen", owner.getId(), error)
+                error -> logNotificationFailure("reopened", owner, error)
             );
     }
 
@@ -118,12 +127,7 @@ public class TicketNotificationService {
             return;
         }
 
-        EmbedBuilder embed = EmbedFactory.info("Ticket Claimed", claimedBy.getAsMention() + " is now handling this ticket.");
-
-        channel.sendMessageEmbeds(embed.build()).queue(
-            null,
-            error -> log.error("Failed to send claim notification to channel {}", ticket.getChannelId(), error)
-        );
+        sendCard(channel, "### \uD83D\uDE4B " + claimedBy.getAsMention() + " is handling this ticket", 0xFEE75C);
     }
 
     /**
@@ -143,5 +147,66 @@ public class TicketNotificationService {
             null,
             error -> log.error("Failed to send message to channel {}", ticket.getChannelId(), error)
         );
+    }
+
+    private void handleCloseNotificationFailure(Ticket ticket, User owner, Throwable error) {
+        if (!isCannotSendToUser(error)) {
+            log.error("Failed to notify user {} of ticket close", owner.getId(), error);
+            return;
+        }
+
+        log.info("Could not notify user {} that ticket {} was closed because their DMs are disabled",
+            owner.getId(), ticket.getFormattedTicketId());
+        if (ticket.getInternalThreadId() == null) {
+            return;
+        }
+        ThreadChannel thread = DiscordBotEnvironment.getBot().getJDA().getThreadChannelById(ticket.getInternalThreadId());
+        if (thread != null) {
+            thread.sendMessage("Owner was not told that this ticket was closed because their DMs are disabled.").queue(
+                null,
+                threadError -> log.debug("Failed to note unavailable close DM for ticket {}", ticket.getFormattedTicketId(), threadError)
+            );
+        }
+    }
+
+    private void logNotificationFailure(String action, User owner, Throwable error) {
+        if (isCannotSendToUser(error)) {
+            log.info("Could not notify user {} that their ticket was {} because their DMs are disabled", owner.getId(), action);
+        } else {
+            log.error("Failed to notify user {} that their ticket was {}", owner.getId(), action, error);
+        }
+    }
+
+    static boolean isCannotSendToUser(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof ErrorResponseException response
+                && response.getErrorResponse() == ErrorResponse.CANNOT_SEND_TO_USER) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    /** Posts who reopened the ticket. */
+    public void notifyTicketReopenedInChannel(Ticket ticket, User reopenedBy, String reason) {
+        TextChannel channel = DiscordBotEnvironment.getBot().getJDA().getTextChannelById(ticket.getChannelId());
+        if (channel == null) {
+            log.debug("Cannot notify reopen - channel {} not found", ticket.getChannelId());
+            return;
+        }
+
+        sendCard(channel, "## \uD83D\uDD13 Ticket reopened\nReopened by " + reopenedBy.getAsMention()
+            + (reason != null && !reason.isBlank() ? "\n### Reason\n" + TicketText.truncate(reason, 2_000) : ""), 0x57F287);
+    }
+
+    private static void sendCard(TextChannel channel, String text, int color) {
+        channel.sendMessage(new MessageCreateBuilder()
+                .useComponentsV2(true)
+                .setComponents(List.of(Container.of(TextDisplay.of(text)).withAccentColor(color)))
+                .setAllowedMentions(List.of())
+                .build())
+            .queue(null, error -> log.error("Failed to send message to channel {}", channel.getId(), error));
     }
 }
